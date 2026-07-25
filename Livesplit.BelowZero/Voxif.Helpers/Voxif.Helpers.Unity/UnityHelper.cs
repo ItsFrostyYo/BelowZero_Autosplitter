@@ -176,6 +176,11 @@ namespace Voxif.Helpers.Unity {
         }
 
         public abstract class UnityHelperBase : IMonoHelper {            
+            private const int MetadataLookupAttempts = 100;
+            private readonly Dictionary<string, IntPtr> resolvedClasses = new Dictionary<string, IntPtr>();
+            private readonly Dictionary<string, int> resolvedFields = new Dictionary<string, int>();
+            private readonly Dictionary<string, Tuple<IntPtr, int>> resolvedStaticFields = new Dictionary<string, Tuple<IntPtr, int>>();
+
 
             public const string monoV1Assembly = "mono.dll";
             public const string monoV2Assembly = "mono-2.0-bdwgc.dll";
@@ -220,6 +225,9 @@ namespace Voxif.Helpers.Unity {
             protected virtual IntPtr ClassParent(IntPtr klass) {
                 return wrapper.Read<IntPtr>(klass + data.GetOffset("MonoClass", "parent"));
             }
+            protected virtual IntPtr ClassDeclaringType(IntPtr klass) {
+                return wrapper.Read<IntPtr>(klass + data.GetOffset("MonoClass", "nested_in"));
+            }
             protected virtual string ClassName(IntPtr klass) {
                 return GetName(klass + data.GetOffset("MonoClass", "name"));
             }
@@ -260,14 +268,19 @@ namespace Voxif.Helpers.Unity {
 
                 IntPtr current = klass;
                 IntPtr outermostMatched = IntPtr.Zero;
+                HashSet<IntPtr> visited = new HashSet<IntPtr>();
 
                 for(int i = typePath.Length - 1; i >= 0; i--) {
+                    if(current != IntPtr.Zero && !visited.Add(current)) {
+                        return false;
+                    }
+
                     if(current == IntPtr.Zero || !string.Equals(typePath[i], ClassName(current), StringComparison.Ordinal)) {
                         return false;
                     }
 
                     outermostMatched = current;
-                    current = ClassParent(current);
+                    current = ClassDeclaringType(current);
                 }
 
                 if(namespaceStr == null) {
@@ -282,18 +295,26 @@ namespace Voxif.Helpers.Unity {
                 return FindClass(classToFind, MainImage);
             }
             public virtual IntPtr FindClass(string classToFind, IntPtr image) {
+                string cacheKey = image.ToInt64().ToString("X") + ":" + classToFind;
+                if(resolvedClasses.TryGetValue(cacheKey, out IntPtr resolvedClass)) {
+                    return resolvedClass;
+                }
+
                 Log("Looking for class: " + classToFind);
                 ParseClassName(classToFind, out string namespaceStr, out string[] typePath);
-                while(true) {
+                for(int attempt = 0; attempt < MetadataLookupAttempts; attempt++) {
                     token.ThrowIfCancellationRequested();
                     foreach(IntPtr klass in ClassSequence(image)) {
                         if(ClassMatches(klass, namespaceStr, typePath)) {
                             Log("  -> " + klass.ToString("X"));
+                            resolvedClasses[cacheKey] = klass;
                             return klass;
                         }
                     }
+
                     Sleep();
                 }
+                throw new InvalidOperationException("Class not found after bounded retry: " + classToFind);
             }
 
             protected virtual string FieldName(IntPtr field) {
@@ -311,9 +332,19 @@ namespace Voxif.Helpers.Unity {
             }
             protected virtual IEnumerable<IntPtr> FieldSequence(IntPtr klass, bool includeParents) {
                 int classFieldSize = data.GetSelfAlignedSize("MonoClassField");
+                HashSet<IntPtr> visited = includeParents ? new HashSet<IntPtr>() : null;
                 while(klass != default) {
+                    if(visited != null && !visited.Add(klass)) {
+                        yield break;
+                    }
+
                     if(ClassHasFields(klass, out IntPtr fields)) {
-                        for(int i = 0; i < ClassFieldCount(klass); i++) {
+                        int fieldCount = ClassFieldCount(klass);
+                        if(fieldCount < 0 || fieldCount > 4096) {
+                            yield break;
+                        }
+
+                        for(int i = 0; i < fieldCount; i++) {
                             yield return fields + classFieldSize * i;
                         }
                     }
@@ -339,8 +370,13 @@ namespace Voxif.Helpers.Unity {
                 return GetFieldOffset(klass, fieldName, includeParents);
             }
             public virtual int GetFieldOffset(IntPtr klass, string fieldName, bool includeParents = true) {
+                string cacheKey = klass.ToInt64().ToString("X") + ":" + includeParents + ":" + fieldName;
+                if(resolvedFields.TryGetValue(cacheKey, out int resolvedOffset)) {
+                    return resolvedOffset;
+                }
+
                 Log("Looking for field: " + fieldName);
-                while(true) {
+                for(int attempt = 0; attempt < MetadataLookupAttempts; attempt++) {
                     token.ThrowIfCancellationRequested();
                     foreach(IntPtr field in FieldSequence(klass, includeParents)) {
                         if(!fieldName.Equals(FieldName(field))) {
@@ -348,18 +384,27 @@ namespace Voxif.Helpers.Unity {
                         }
                         int offset = FieldOffset(field);
                         Log("  -> " + offset.ToString("X"));
+                        resolvedFields[cacheKey] = offset;
                         return offset;
                     }
+
                     Sleep();
                 }
+                throw new InvalidOperationException("Field not found after bounded retry: " + fieldName);
             }
             public virtual IntPtr GetStaticField(IntPtr image, string className, string fieldName, out IntPtr klass, out int staticOffset, bool includeParents = true) {
                 klass = FindClass(className, image);
                 return GetStaticField(klass, fieldName, out staticOffset, includeParents);
             }
             public virtual IntPtr GetStaticField(IntPtr klass, string fieldName, out int staticOffset, bool includeParents = true) {
+                string cacheKey = klass.ToInt64().ToString("X") + ":" + includeParents + ":" + fieldName;
+                if(resolvedStaticFields.TryGetValue(cacheKey, out Tuple<IntPtr, int> resolvedStatic)) {
+                    staticOffset = resolvedStatic.Item2;
+                    return resolvedStatic.Item1;
+                }
+
                 Log("Looking for static: " + fieldName);
-                while(true) {
+                for(int attempt = 0; attempt < MetadataLookupAttempts; attempt++) {
                     token.ThrowIfCancellationRequested();
                     foreach(IntPtr field in FieldSequence(klass, includeParents)) {
                         if(!FieldIsStatic(field) || !fieldName.Equals(FieldName(field))) {
@@ -368,10 +413,14 @@ namespace Voxif.Helpers.Unity {
                         staticOffset = FieldOffset(field);
                         IntPtr staticClass = FieldParent(field);
                         Log("  -> " + staticClass.ToString("X") + " " + staticOffset.ToString("X"));
+                        resolvedStaticFields[cacheKey] = Tuple.Create(staticClass, staticOffset);
                         return staticClass;
                     }
+
                     Sleep();
                 }
+                staticOffset = 0;
+                throw new InvalidOperationException("Static field not found after bounded retry: " + fieldName);
             }
 
             public abstract IntPtr GetStaticAddress(IntPtr klass);
@@ -391,8 +440,21 @@ namespace Voxif.Helpers.Unity {
                     foreach (var n in nameCandidates)
                     {
                         if (string.IsNullOrEmpty(n)) continue;
-                        int off = GetFieldOffset(klass, n, includeParents);
-                        if (off != 0) return off;
+                        string cacheKey = klass.ToInt64().ToString("X") + ":" + includeParents + ":" + n;
+                        if (resolvedFields.TryGetValue(cacheKey, out int resolvedOffset))
+                            return resolvedOffset;
+
+                        foreach (IntPtr field in FieldSequence(klass, includeParents))
+                        {
+                            if (!n.Equals(FieldName(field))) continue;
+                            int off = FieldOffset(field);
+                            if (off != 0)
+                            {
+                                Log("  -> " + off.ToString("X"));
+                                resolvedFields[cacheKey] = off;
+                                return off;
+                            }
+                        }
                     }
                 }
 
@@ -403,6 +465,8 @@ namespace Voxif.Helpers.Unity {
                     {
                         int off = FieldOffset(field);
                         Log($"  -> predicate matched '{fname}', off {off:X}");
+                        string cacheKey = klass.ToInt64().ToString("X") + ":" + includeParents + ":" + fname;
+                        resolvedFields[cacheKey] = off;
                         return off;
                     }
                 }
@@ -502,7 +566,7 @@ namespace Voxif.Helpers.Unity {
                         {
                             Log("  -> Mono_v1_cattrs detected, reloading struct map");
                             data = StructReflector.StructReflector.Load(
-                                "Voxif.Helpers.UnityHelper.Mono_v1_cattrs", game.PointerSize);
+                                "Mono_v1_cattrs", game.PointerSize);
                             return;
                         }
                     }
@@ -561,9 +625,18 @@ namespace Voxif.Helpers.Unity {
                 IntPtr cache = image + data.GetOffset("MonoImage", "class_cache");
                 int size = wrapper.Read<int>(cache + data.GetOffset("MonoInternalHashTable", "size"));
                 IntPtr table = wrapper.Read<IntPtr>(cache + data.GetOffset("MonoInternalHashTable", "table"));
+                if(size < 0 || size > 100000) {
+                    yield break;
+                }
+
+                HashSet<IntPtr> visited = new HashSet<IntPtr>();
                 for(int i = 0; i < size; i++) {
                     IntPtr klass = ImageClass(table, i);
                     while(klass != default) {
+                        if(!visited.Add(klass)) {
+                            break;
+                        }
+
                         yield return klass;
                         klass = ClassNextClassCache(klass);
                     }

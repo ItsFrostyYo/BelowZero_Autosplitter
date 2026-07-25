@@ -1,7 +1,6 @@
 using LiveSplit.Model;
 using LiveSplit.Options;
-using LiveSplit.BelowZero;
-using LiveSplit.UI.Components;
+using LiveSplit.BelowZero.RichPresence;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -11,7 +10,6 @@ using System.Windows.Forms;
 using System.Xml;
 using Voxif.AutoSplitter;
 using Voxif.IO;
-using LiveSplit.BelowZero.RichPresence;
 
 namespace LiveSplit.BelowZero
 {
@@ -45,7 +43,7 @@ namespace LiveSplit.BelowZero
             _state = state;
             settings = new BelowZeroSettings(state);
             memory = new BelowZeroMemory(logger, settings);
-            timerModel = new TimerModel() { CurrentState = state };
+            timerModel = new TimerModel { CurrentState = state };
             richPresence = new BelowZeroRichPresence(
                 _state,
                 memory,
@@ -58,11 +56,8 @@ namespace LiveSplit.BelowZero
         {
             XmlNode root = base.GetSettings(document);
 
-            XmlElement discordStatus =
-                document.CreateElement("DiscordStatus");
-
-            discordStatus.InnerText =
-                settings.DiscordStatusEnabled.ToString();
+            XmlElement discordStatus = document.CreateElement("DiscordStatus");
+            discordStatus.InnerText = settings.DiscordStatusEnabled.ToString();
 
             root.AppendChild(discordStatus);
             return root;
@@ -73,11 +68,9 @@ namespace LiveSplit.BelowZero
             base.SetSettings(settingsNode);
 
             bool enabled = true;
-            XmlNode discordStatus =
-                settingsNode?.SelectSingleNode(".//DiscordStatus");
-
-            if (discordStatus != null)
-                bool.TryParse(discordStatus.InnerText, out enabled);
+            XmlNode discordStatus = settingsNode?.SelectSingleNode(".//DiscordStatus");
+            if (discordStatus != null && bool.TryParse(discordStatus.InnerText, out bool savedValue))
+                enabled = savedValue;
 
             settings.SetDiscordStatusEnabled(enabled);
         }
@@ -121,6 +114,10 @@ namespace LiveSplit.BelowZero
             if (memory.HorizontalMovementStarted())
                 return MarkStarted("Start of Move");
 
+            if (memory.GameVersion == GameVersion.Feb2019
+                && memory.PlayerMovedHorizontally())
+                return MarkStarted("Start of First Actual Movement");
+
             if (inputEnabled && memory.PlayerJumped())
                 return MarkStarted("Start of Jump");
 
@@ -147,10 +144,17 @@ namespace LiveSplit.BelowZero
                 return;
             }
 
-            if (!survivalStartArmed && (memory.IsIntroCinematicActive?.New ?? false))
+            bool shouldArm = memory.GameVersion == GameVersion.Feb2019
+                ? memory.February2019SurvivalStartArmTriggered()
+                : (memory.IsIntroCinematicActive?.New ?? false)
+                    || memory.IsIntroSetupTransitionActive;
+
+            if (!survivalStartArmed && shouldArm)
             {
                 survivalStartArmed = true;
-                logger.Log("Survival Start armed: intro cinematic started.");
+                logger.Log(memory.GameVersion == GameVersion.Feb2019
+                    ? "Survival Start armed: February 2019 intro reached the stand-up phase."
+                    : "Survival Start armed: intro cinematic/setup transition started.");
             }
         }
 
@@ -158,6 +162,14 @@ namespace LiveSplit.BelowZero
         {
             if (!survivalStartArmed)
                 return false;
+
+            if (memory.GameVersion == GameVersion.Feb2019)
+            {
+                if (memory.IntroCinematicEnded())
+                    return MarkStarted("Survival Start: February 2019 waking cinematic ended");
+
+                return false;
+            }
 
             bool cinematicEnded = !(memory.IsIntroCinematicActive?.New ?? true)
                 && !(memory.IsLoadingScreenShowing?.New ?? true);
@@ -227,7 +239,10 @@ namespace LiveSplit.BelowZero
 
         public override bool Start()
         {
-            if (memory.startedTimerBefore || !memory.pointersInitialized || !settings.StartEnabled)
+            if (memory.startedTimerBefore
+                || !memory.pointersInitialized
+                || !settings.StartEnabled
+                || memory.IsApplicationQuitting)
                 return false;
 
             if (memory.isInMainMenu)
@@ -238,15 +253,26 @@ namespace LiveSplit.BelowZero
 
             UpdateSurvivalStartState();
 
-            if (settings.IntroStart && survivalStartArmed)
-                return TrySurvivalStart();
+            if (settings.IntroStart
+                && survivalStartArmed
+                && TrySurvivalStart())
+                return true;
 
-            if (!settings.CreativeStart
-                || memory.PlayerMain?.New == IntPtr.Zero
+            if (!settings.CreativeStart)
+                return false;
+
+            if (memory.GameVersion == GameVersion.Feb2019)
+            {
+                if (!memory.IsGameplayReadyForInputStart())
+                    return false;
+            }
+            else if (memory.PlayerMain?.New == IntPtr.Zero
                 || (memory.IsLoadingScreenShowing?.New ?? true)
                 || (memory.IsIntroCinematicActive?.New ?? true)
                 || !(memory.PlayerControllerInputEnabled?.New ?? false))
+            {
                 return false;
+            }
 
             return TryInputStart();
         }
@@ -256,23 +282,23 @@ namespace LiveSplit.BelowZero
             if (!memory.pointersInitialized)
                 return false;
 
-            var splits = settings.Splits;
+            IReadOnlyList<BelowZeroSplit> splits = settings.Splits;
             
             for (int i = 0; i < splits.Count; i++)
             {
                 if ((BelowZeroSettings.OrderedAutoSplits && i != alreadySplit.Count) || (BelowZeroSettings.OrderedLiveSplit && i != _state.CurrentSplitIndex))
                     continue;
 
-                var split = splits[i];
+                BelowZeroSplit split = splits[i];
                 LogOrderedSplit(split);
 
                 IEnumerable<BelowZeroSplit> conditionsSplits = GetAllConditions(split);
                 bool allConditionsMet = true;
 
-                foreach (var conditionSplit in conditionsSplits)
+                foreach (BelowZeroSplit conditionSplit in conditionsSplits)
                 {
                     memory.CurrentSplitToCheck = conditionSplit;
-                    if (memory.subConditions.TryGetValue(conditionSplit.SplitName, out var subCondition) && !subCondition())
+                    if (memory.subConditions.TryGetValue(conditionSplit.SplitName, out Func<bool> subCondition) && !subCondition())
                     {
                         allConditionsMet = false;
                         break;
@@ -281,7 +307,7 @@ namespace LiveSplit.BelowZero
 
                 memory.CurrentSplitToCheck = split;
                 if (allConditionsMet 
-                    && memory.splitConditions.TryGetValue(split.SplitName, out var condition) 
+                    && memory.splitConditions.TryGetValue(split.SplitName, out Func<bool> condition)
                     && condition()
                     && !(split.OnlySplitOnce && !BelowZeroSettings.OrderedAutoSplits && !BelowZeroSettings.OrderedLiveSplit && alreadySplit.Contains(split)))
                 {
@@ -298,11 +324,11 @@ namespace LiveSplit.BelowZero
             if (split?.Conditions == null)
                 yield break;
 
-            foreach (var c in split.Conditions.Where(c => c.IsSubCondition))
+            foreach (BelowZeroSplit condition in split.Conditions.Where(condition => condition.IsSubCondition))
             {
-                yield return c;
+                yield return condition;
 
-                foreach (var nested in GetAllConditions(c))
+                foreach (BelowZeroSplit nested in GetAllConditions(condition))
                     yield return nested;
             }
         }
@@ -311,30 +337,27 @@ namespace LiveSplit.BelowZero
 
         private void TryResetOnMainMenu()
         {
-            if (!settings.Reset)
-                return;
-            if (_state.CurrentPhase == TimerPhase.NotRunning)
-                return;
-            if (memory.wasInMainMenu)
-                return;
-            if (!memory.isInMainMenu)
+            if (!settings.Reset
+                || _state.CurrentPhase == TimerPhase.NotRunning
+                || memory.wasInMainMenu
+                || !memory.isInMainMenu)
                 return;
 
             Form ui = _state.Form;
             Action doReset = () =>
             {
-                bool GoldSegment = false;
+                bool goldSegment = false;
                 for (int index = 0; index < _state.Run.Count; index++)
                 {
                     if (LiveSplitStateHelper.CheckBestSegment(_state, index, _state.CurrentTimingMethod))
                     {
-                        GoldSegment = true;
+                        goldSegment = true;
                         break;
                     }
                 }
 
                 bool save = true;
-                if (settings.AskForGoldSave && GoldSegment)
+                if (settings.AskForGoldSave && goldSegment)
                 {
                     DialogResult r = MessageBox.Show(
                         ui,
@@ -367,6 +390,7 @@ namespace LiveSplit.BelowZero
             memory.ResetRunState();
             logger.Log("Run state cleared on timer reset.");
         }
+
         public override void Dispose()
         {
             richPresence?.Dispose();

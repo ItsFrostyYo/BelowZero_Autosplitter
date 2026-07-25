@@ -12,6 +12,7 @@ This LiveSplit Auto Splitter provides automatic start, split, and reset support 
 - Blueprint, story goal, inventory, biome, build, and artifact tracking
 
 ## Supported Game Versions
+- February 2019 (Early Access | Less Features)
 - August 2021
 - October 2025
 
@@ -46,7 +47,8 @@ This button generates LiveSplit splits based on the Auto Splits you have configu
 
 ## Known Issues
 - Game updates may temporarily break memory signatures or offsets
-- Only August 2021 and October 2025 are directly targeted and verified
+- February 2019 cannot trigger splits for story content or items that were added in later versions
+- February 2019 uses its original Mono collection layouts for inventory, blueprints, encyclopedia entries, and story goals and some features may fail
 - Other versions may fall back to 2025 data and can require later adjustments
 - Restarting the game may rarely break the autosplitter. If this happens, restart LiveSplit or reload the autosplitter.
 

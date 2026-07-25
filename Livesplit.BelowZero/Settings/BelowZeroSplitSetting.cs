@@ -3,8 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace LiveSplit.BelowZero
@@ -181,6 +179,10 @@ namespace LiveSplit.BelowZero
         InsertTestOverrideModuleSplit,
         [Description("Cure Frozen Leviathan"), ToolTip("Splits when you Insert the Antidote into the Machine inside the Frozen Leviathan Cave to Cure")]
         CureFrozenLeviathanSplit,
+        [Description("Intro Trigger"), ToolTip("Splits when the February 2019 PDA emergency intro story goal completes")]
+        IntroTriggerSplit,
+        [Description("Send Sample"), ToolTip("Splits when you press the terminal button to send the sample rocket")]
+        SendSampleSplit,
     }
     public class ToolTipAttribute : Attribute
     {

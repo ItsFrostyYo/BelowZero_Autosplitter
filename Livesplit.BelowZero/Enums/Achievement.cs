@@ -2,7 +2,6 @@ using System.ComponentModel;
 
 namespace LiveSplit.BelowZero
 {
-
     public enum Achievement
     {
         None,

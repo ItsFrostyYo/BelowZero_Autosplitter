@@ -20,8 +20,6 @@ namespace Voxif.Helpers.StructReflector {
                     Prepare(baseVersion, refListDest);
                 }
 
-                Console.WriteLine("Prepare " + resourcePath);
-
                 ReflectedList refList = new ReflectedList();
                 int listId = -1;
                 string line;
@@ -98,14 +96,11 @@ namespace Voxif.Helpers.StructReflector {
                 string structName = RemoveGeneric(structNames[0]);
                 string baseName = structNames.Length > 1 ? RemoveGeneric(structNames[1]) : null;
 
-                string displayName = Environment.NewLine + structName;
                 if(baseName != null) {
-                    displayName += " : " + baseName;
                     lastOffset = structDict[baseName].Size;
                 } else {
                     lastOffset = 0;
                 }
-                Console.WriteLine(displayName);
 
                 VariableDict varDict = new VariableDict(lastOffset);
                 structDict.Add(structName, varDict);
@@ -204,11 +199,9 @@ namespace Voxif.Helpers.StructReflector {
 
                         lastOffset += typeSize;
                     }
-                    Console.WriteLine($"  {varData.offset,-4:X} {varData.size,-4:X} {type,-32} {varData.name}");
                     varDict.Add(varData);
                 }
             }
-            Console.WriteLine();
             return structDict;
         }
 
@@ -324,14 +317,7 @@ namespace Voxif.Helpers.StructReflector {
         }
 
         private class StructureDict : Dictionary<string, VariableDict>, IStructReflector {
-            public int GetOffset(string structName, string varName) {
-                try {
-                    return this[structName][varName];
-                } catch(Exception e) {
-                    Console.WriteLine(structName + " " + varName + " " + e.ToString());
-                    throw e;
-                }
-            }
+            public int GetOffset(string structName, string varName) => this[structName][varName];
             public int GetSelfAlignedSize(string structName) => this[structName].SelftAlignedSize;
         }
 

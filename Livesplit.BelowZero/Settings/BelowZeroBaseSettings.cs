@@ -264,6 +264,8 @@ namespace LiveSplit.BelowZero
                     SplitName.InsertHydraulicsFluidSplit,
                     SplitName.InsertTestOverrideModuleSplit,
                     SplitName.CureFrozenLeviathanSplit,
+                    SplitName.IntroTriggerSplit,
+                    SplitName.SendSampleSplit,
                 }
                 .Select(x => new ComboItem<SplitName> { Value = x, Display = x.GetDescription() })
                 .ToList());
@@ -338,10 +340,10 @@ namespace LiveSplit.BelowZero
 
         private IReadOnlyList<ComboItem<TEnum>> ForCurrentVersion<TEnum>(
             IReadOnlyList<ComboItem<TEnum>> values,
-            Func<TEnum, bool> availableInAug2021)
+            Func<TEnum, bool> availableInOlderVersions)
         {
-            return currentGameVersion == GameVersion.Aug2021
-                ? values.Where(item => availableInAug2021(item.Value)).ToList()
+            return currentGameVersion != GameVersion.Oct2025
+                ? values.Where(item => availableInOlderVersions(item.Value)).ToList()
                 : values;
         }
 

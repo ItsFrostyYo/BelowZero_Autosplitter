@@ -1,18 +1,11 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
-using System.Data;
-using System.Drawing;
-using System.Linq;
 using System.Reflection;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using Voxif.AutoSplitter;
 
 namespace LiveSplit.BelowZero
 {
-    // TODO: Add tooltips to the items while in the dropdown menu
     public partial class BelowZeroPrefabSplit : BelowZeroSplitSetting
     {
         public PrefabSplit _split;
