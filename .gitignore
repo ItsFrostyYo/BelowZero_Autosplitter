@@ -3,6 +3,8 @@
 /LiveSplit.DropPodLocation/
 /Livesplit.BelowZero/bin/
 /Livesplit.BelowZero/obj/
+/ConsoleSwimspeedMod/bin/
+/ConsoleSwimspeedMod/obj/
 
 Components/*.dll
 Components/*.pdb

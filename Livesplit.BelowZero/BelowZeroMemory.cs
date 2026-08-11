@@ -51,7 +51,15 @@ namespace LiveSplit.BelowZero
         private const int maxInventoryTimeWithoutChangingMs = 1000;
         private const int maxBuilderMenuSelectionWindowMs = 3000;
         private const int minThrowSplitCooldownMs = 250;
-        private const int maxBraceInteractionWindowMs = 120000;
+        // Fill these with the Brace interaction area's world-space bounds:
+        // X min/max, Y min/max, then Z min/max.
+        private static readonly float[] braceInteractionBounds =
+        {
+            1147, 1152,
+            119, 123,
+            2453, 2447
+        };
+
         private const int feb2019MoveForwardButton = 19;
         private const int feb2019MoveRightButton = 22;
         private const int feb2019InputStateSize = 8;
@@ -64,7 +72,6 @@ namespace LiveSplit.BelowZero
         private Dictionary<TechType, int> currentInventoryChanges = new Dictionary<TechType, int>();
         private readonly Stopwatch throwSplitCooldown = new Stopwatch();
         private readonly Stopwatch builderMenuSelectionWindow = new Stopwatch();
-        private readonly Stopwatch braceInteractionWindow = new Stopwatch();
         private TechType lastThrowSplitTool = TechType.None;
         private TechType startedCraft = TechType.None;
         private TechType fallbackCompletedCraft = TechType.None;
@@ -72,7 +79,6 @@ namespace LiveSplit.BelowZero
         private TechType pendingBuilderCompletionTechType = TechType.None;
         private IntPtr trackedHoverpadConstructorPtr = IntPtr.Zero;
         private bool builderMenuSelectionPending;
-        private bool braceReadyForCinematic;
         private bool craftAnalyticsInitialized;
         private bool hoverpadConstructingInitialized;
         private bool hoverpadConstructingOld;
@@ -1631,43 +1637,7 @@ namespace LiveSplit.BelowZero
 
         private bool IsBraceSplitTriggered()
         {
-            if (CompletedStoryGoal(StoryGoal.EndGameEnterShip))
-            {
-                braceInteractionWindow.Restart();
-                braceReadyForCinematic = false;
-                logger.Log("Brace watch armed from EndGameEnterShip.");
-                return false;
-            }
-
-            if (!braceInteractionWindow.IsRunning)
-                return false;
-
-            if (braceInteractionWindow.ElapsedMilliseconds > maxBraceInteractionWindowMs)
-            {
-                braceInteractionWindow.Reset();
-                braceReadyForCinematic = false;
-                logger.Log("Brace watch expired before cinematic started.");
-                return false;
-            }
-
-            if (!braceReadyForCinematic)
-            {
-                if (IsBraceReadyForNextCinematic())
-                {
-                    braceReadyForCinematic = true;
-                    logger.Log("Brace watch ready; waiting for next cinematic.");
-                }
-
-                return false;
-            }
-
-            if (!BraceCinematicStarted())
-                return false;
-
-            braceInteractionWindow.Reset();
-            braceReadyForCinematic = false;
-            logger.Log("Brace split: endgame cinematic started after EndGameEnterShip.");
-            return true;
+            return IsWithinBounds(braceInteractionBounds) && IsAnimationPlaying();
         }
 
         private bool PlayerDied()
@@ -1989,49 +1959,6 @@ namespace LiveSplit.BelowZero
             return game.Read<IntPtr>(objectPtr + offset);
         }
 
-        private bool BraceCinematicStarted()
-        {
-            if (!braceInteractionWindow.IsRunning)
-                return false;
-
-            if (isInMainMenu || wasInMainMenu)
-                return false;
-
-            if (IsLoadingScreenShowing != null && IsLoadingScreenShowing.Changed)
-            {
-                if (IsLoadingScreenShowing.New && !IsLoadingScreenShowing.Old)
-                    return true;
-            }
-
-            if (IsAnimationPlaying())
-                return true;
-
-            if (PlayerControllerInputEnabled != null && PlayerControllerInputEnabled.Changed)
-            {
-                if (!PlayerControllerInputEnabled.New && PlayerControllerInputEnabled.Old)
-                    return true;
-            }
-
-            return false;
-        }
-
-        private bool IsBraceReadyForNextCinematic()
-        {
-            if (!braceInteractionWindow.IsRunning || isInMainMenu || wasInMainMenu)
-                return false;
-
-            if (IsLoadingScreenShowing?.New ?? false)
-                return false;
-
-            if (AnimationPlaying?.New ?? false)
-                return false;
-
-            if (PlayerControllerInputEnabled != null && !PlayerControllerInputEnabled.New)
-                return false;
-
-            return true;
-        }
-
         private bool TryGetManagedObjectTypeName(IntPtr objectPtr, out string typeName)
         {
             typeName = null;
@@ -2272,8 +2199,6 @@ namespace LiveSplit.BelowZero
             pendingBuilderCompletionTechType = TechType.None;
             builderMenuSelectionPending = false;
             builderMenuSelectionWindow.Reset();
-            braceInteractionWindow.Reset();
-            braceReadyForCinematic = false;
             trackedHoverpadConstructorPtr = IntPtr.Zero;
             hoverpadConstructingInitialized = false;
             hoverpadConstructingOld = false;
@@ -2289,20 +2214,6 @@ namespace LiveSplit.BelowZero
         {
             if (gameVersion != GameVersion.Feb2019)
             {
-                try
-                {
-                    Pointer<bool> animationPointer = MakeModulePointer<bool>("mono-2.0-bdwgc.dll", 0x499C78, 0x40, 0xF0, 0x28, 0x260, 0xA8);
-                    if (animationPointer != null)
-                    {
-                        AnimationPlaying = animationPointer;
-                        logger.Log("Using direct Below Zero animation pointer.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    logger.Log($"Direct animation pointer unavailable: {ex.Message}");
-                }
-
                 try
                 {
                     Pointer<bool> introPointer = MakeModulePointer<bool>("fmodstudio.dll", 0x2CED70, 0x28, 0x18, 0x190, 0x448, 0x20, 0xB0, 0x28)

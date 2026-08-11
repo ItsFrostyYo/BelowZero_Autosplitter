@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>ConsoleSwimspeedMod</AssemblyName>
+    <RootNamespace>ConsoleSwimspeedMod</RootNamespace>
+    <DebugSymbols>false</DebugSymbols>
+    <DebugType>none</DebugType>
+    <Game Condition="'$(Game)' == ''">BelowZero</Game>
+    <GameDir Condition="'$(GameDir)' == '' and '$(Game)' == 'BelowZero'">C:\Program Files (x86)\Steam\steamapps\common\SubnauticaZero</GameDir>
+    <GameDir Condition="'$(GameDir)' == '' and '$(Game)' == 'Subnautica'">C:\Program Files (x86)\Steam\steamapps\common\SubnauticaCurrent</GameDir>
+    <GameDataDir Condition="'$(Game)' == 'BelowZero'">SubnauticaZero_Data</GameDataDir>
+    <GameDataDir Condition="'$(Game)' == 'Subnautica'">Subnautica_Data</GameDataDir>
+    <ManagedDir>$(GameDir)\$(GameDataDir)\Managed</ManagedDir>
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(GameDir)\BepInEx\core</BepInExCoreDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="BepInEx">
+      <HintPath>$(BepInExCoreDir)\BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(ManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ManagedDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

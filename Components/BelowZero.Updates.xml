@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <updates>
-     <update version="1.6.0.5">
+    <update version="1.6.1.2">
+        <files>
+            <file path="Components/LiveSplit.BelowZero.dll" status="changed"/>
+        </files>
+        <changelog>
+            <change>Fix Brace Split for Both Versions</change>
+        </changelog>
+    </update>
+    <update version="1.6.0.5">
         <files>
             <file path="Components/LiveSplit.BelowZero.dll" status="changed"/>
         </files>
