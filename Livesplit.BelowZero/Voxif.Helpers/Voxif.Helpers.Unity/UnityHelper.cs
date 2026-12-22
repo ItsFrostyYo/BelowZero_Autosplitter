@@ -44,6 +44,7 @@ namespace Voxif.Helpers.Unity {
 
                 string monoModule;
                 while(true) {
+                    token.ThrowIfCancellationRequested();
                     monoModule = wrapper.Process.Modules().FirstOrDefault(
                         m => m.ModuleName.Equals(UnityHelperBase.monoV1Assembly)
                           || m.ModuleName.Equals(UnityHelperBase.monoV2Assembly)
@@ -423,6 +424,19 @@ namespace Voxif.Helpers.Unity {
                 throw new InvalidOperationException("Static field not found after bounded retry: " + fieldName);
             }
 
+            // Optional gameplay classes may have no field metadata at the main menu.
+            // Never run the blocking retry loop on LiveSplit's update thread.
+            public bool TryGetStaticFieldOffset(IntPtr klass, string name, out int offset) {
+                foreach(IntPtr field in FieldSequence(klass, false)) {
+                    if(FieldIsStatic(field) && name.Equals(FieldName(field))) {
+                        offset = FieldOffset(field);
+                        return true;
+                    }
+                }
+                offset = 0;
+                return false;
+            }
+
             public abstract IntPtr GetStaticAddress(IntPtr klass);
 
             protected string GetName(IntPtr ptr) {
@@ -608,6 +622,7 @@ namespace Voxif.Helpers.Unity {
                 assembliesFunc = new SignatureScanner(wrapper, assembliesFunc, 0x100).Scan(signature);
                 IntPtr assemblies = wrapper.Read<IntPtr>(wrapper.FromAssemblyAddress(assembliesFunc));
                 while(assemblies != default) {
+                    token.ThrowIfCancellationRequested();
                     yield return AssemblyImage(GListData(assemblies));
                     assemblies = GListNext(assemblies);
                 }
@@ -631,6 +646,7 @@ namespace Voxif.Helpers.Unity {
 
                 HashSet<IntPtr> visited = new HashSet<IntPtr>();
                 for(int i = 0; i < size; i++) {
+                    token.ThrowIfCancellationRequested();
                     IntPtr klass = ImageClass(table, i);
                     while(klass != default) {
                         if(!visited.Add(klass)) {

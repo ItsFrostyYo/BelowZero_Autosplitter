@@ -27,10 +27,12 @@ namespace Voxif.Helpers {
             }
             tokenSource = new CancellationTokenSource();
             token = tokenSource.Token;
-            return task = Task.Factory.StartNew(() => {
+            return task = Task.Run(() => {
                 try {
                     action();
                     Log("Task terminated");
+                } catch(OperationCanceledException) when(token.IsCancellationRequested) {
+                    Log("Task canceled");
                 } catch(Exception e) {
                     Log("Task aborted" + Environment.NewLine + e.ToString());
                 }
@@ -41,7 +43,15 @@ namespace Voxif.Helpers {
 
         public void Dispose() {
             Log("Dispose");
-            tokenSource?.Cancel();
+            if(tokenSource == null)
+                return;
+            tokenSource.Cancel();
+            try {
+                // Do not let an old hook publish pointers into the next process.
+                task?.GetAwaiter().GetResult();
+            } catch(OperationCanceledException) { }
+            tokenSource.Dispose();
+            tokenSource = null;
         }
     }
 }

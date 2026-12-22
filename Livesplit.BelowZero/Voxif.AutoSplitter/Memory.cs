@@ -32,8 +32,9 @@ namespace Voxif.AutoSplitter {
         {
             if (game != null)
             {
-                game = null;
                 OnExit?.Invoke();
+                game.Process.Dispose();
+                game = null;
             }
 
             if (DateTime.Now < hookTime)
@@ -66,7 +67,17 @@ namespace Voxif.AutoSplitter {
                     }
                     catch (Exception ex)
                     {
+                        if (game != null)
+                        {
+                            OnExit?.Invoke();
+                            game = null;
+                        }
                         logger?.Log("Failed to inspect process: " + ex.Message);
+                    }
+                    finally
+                    {
+                        if (game?.Process != p)
+                            p.Dispose();
                     }
                 }
             }
@@ -77,6 +88,7 @@ namespace Voxif.AutoSplitter {
         public virtual void Dispose() {
             OnExit?.Invoke();
             game?.Process.Dispose();
+            game = null;
         }
 
         public virtual Action OnHook { get; set; }

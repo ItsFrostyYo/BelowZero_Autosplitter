@@ -25,7 +25,9 @@ namespace LiveSplit.BelowZero
         public bool startedTimerBefore;
         public bool isInMainMenu;
         public bool wasInMainMenu;
-        public bool pointersInitialized;
+        public volatile bool pointersInitialized;
+        public bool CanSplit { get; private set; }
+        private IntPtr trackedPlayer;
         public DateTime? ProcessStartTimeUtc
         {
             get
@@ -82,9 +84,12 @@ namespace LiveSplit.BelowZero
         private bool craftAnalyticsInitialized;
         private bool hoverpadConstructingInitialized;
         private bool hoverpadConstructingOld;
-        private bool inventoryInitialized;
+        private IntPtr trackedInventory;
         private bool blueprintsInitialized;
-        private bool encyclopediaInitialized;
+        private IntPtr trackedEncyclopedia;
+        private int encyclopediaVersion;
+        private MonoBasePointer encyclopediaClass;
+        private MonoBasePointer builderClass;
         private bool storyGoalsInitialized;
         private bool itemExchangerLaunchInitialized;
         private bool itemExchangerLaunchingOld;
@@ -140,6 +145,9 @@ namespace LiveSplit.BelowZero
 
         public Pointer<bool> IsIntroCinematicActive;
         private Pointer<bool> ApplicationIsQuitting;
+        private MonoBasePointer ingameMenuClass;
+        private Pointer<bool> saveIsQuitting;
+        public bool IsLeavingSave { get; private set; }
         private Pointer<bool> AnimationPlaying;
         public Pointer<bool> IsLoadingScreenShowing;
         public Pointer<bool> IsPlayerJumping;
@@ -189,8 +197,8 @@ namespace LiveSplit.BelowZero
         private List<TechType> PlayerEquipmentOld = new List<TechType>();
         private List<TechType> KnownTech = new List<TechType>();
         private List<TechType> KnownTechOld = new List<TechType>();
-        private List<EncyclopediaEntry> Encyclopedia = new List<EncyclopediaEntry>();
-        private List<EncyclopediaEntry> EncyclopediaOld = new List<EncyclopediaEntry>();
+        private HashSet<EncyclopediaEntry> Encyclopedia = new HashSet<EncyclopediaEntry>();
+        private HashSet<EncyclopediaEntry> EncyclopediaOld = new HashSet<EncyclopediaEntry>();
         private readonly HashSet<string> completedStoryGoals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> newlyCompletedStoryGoals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<TechType, int> craftCounts = new Dictionary<TechType, int>();
@@ -244,16 +252,20 @@ namespace LiveSplit.BelowZero
             {
                 logger.Log("OnHook: starting Below Zero memory initialization.");
                 GetGameVersion();
-                unityTask = new UnityHelperTask(game, logger);
-                unityTask.Run(helper =>
+                var task = unityTask = new UnityHelperTask(game, logger);
+                var process = game.Process;
+                task.Run(helper =>
                 {
                     int attempt = 0;
-                    while (!pointersInitialized && game?.Process != null && !game.Process.HasExited)
+                    while (!task.token.IsCancellationRequested && !process.HasExited)
                     {
                         try
                         {
                             attempt++;
                             InitPointers(helper);
+                            task.token.ThrowIfCancellationRequested();
+                            pointersInitialized = true;
+                            return;
                         }
                         catch (OperationCanceledException)
                         {
@@ -266,7 +278,8 @@ namespace LiveSplit.BelowZero
                             logger.Log(attempt == 1
                                 ? $"Pointer initialization attempt {attempt} failed; retrying: {ex}"
                                 : $"Pointer initialization attempt {attempt} failed; retrying: {ex.Message}");
-                            System.Threading.Thread.Sleep(500);
+                            if (task.token.WaitHandle.WaitOne(500))
+                                return;
                         }
                     }
                 });
@@ -275,6 +288,8 @@ namespace LiveSplit.BelowZero
             OnExit += () =>
             {
                 logger.Log("OnExit: clearing Below Zero memory state.");
+                unityTask?.Dispose();
+                unityTask = null;
                 pointersInitialized = false;
                 gameVersion = GameVersion.Oct2025;
                 ResetRunState();
@@ -285,23 +300,31 @@ namespace LiveSplit.BelowZero
                 storyGoalSlotsOffset = 0;
                 storyGoalUsesStringArray = false;
                 waitingForItemGroupItemsField = false;
+                encyclopediaPtr = null;
+                encyclopediaClass = null;
+                builderClass = null;
+                BuilderLastTechType = null;
+                BuilderPrefab = null;
+                PlayerMain = null;
+                PlayerLastPositionX = null;
+                PlayerLastPositionY = null;
+                PlayerLastPositionZ = null;
+                mono = null;
                 DirectPositionX = null;
                 DirectPositionY = null;
                 DirectPositionZ = null;
                 AnimationPlaying = null;
                 IsIntroCinematicActive = null;
                 ApplicationIsQuitting = null;
+                ingameMenuClass = null;
+                saveIsQuitting = null;
                 PDAIsInUse = null;
                 craftingAnalyticsEntriesPtr = null;
                 off_hoverpadConstructorField = 0;
                 off_hoverpadTerminalHoverpad = 0;
                 off_hoverpadConstructorConstructing = 0;
 
-                if (unityTask != null)
-                {
-                    unityTask.Dispose();
-                    unityTask = null;
-                }
+                hashset_off_slots = 0;
             };
 
             subConditions = CreateSubConditions();
@@ -383,22 +406,20 @@ namespace LiveSplit.BelowZero
         {
             ItemSplit split = (ItemSplit)CurrentSplitToCheck;
             TechType techType = split.Item.ConvertTo<TechType>();
-            int currentPickUpChange = curPickUpCounts.TryGetValue(techType, out InvChangeInfo pickUpInfo) ? pickUpInfo.Count : 0;
-            int currentDropChange = curDropCounts.TryGetValue(techType, out InvChangeInfo dropInfo) ? dropInfo.Count : 0;
-
-            if (!split.IsCount)
-            {
-                int currentChange = currentInventoryChanges.TryGetValue(techType, out int delta) ? delta : 0;
-                return split.PickUp ? currentChange > 0 : currentChange < 0;
-            }
-
-            if (split.AlreadySplitInvChanging)
+            if (!currentInventoryChanges.TryGetValue(techType, out int delta)
+                || (split.PickUp ? delta <= 0 : delta >= 0))
                 return false;
 
-            int change = split.PickUp ? currentPickUpChange : -currentDropChange;
-            bool shouldSplit = change >= split.Count && change > 0;
-            split.AlreadySplitInvChanging = shouldSplit;
-            return shouldSplit;
+            if (!split.IsCount)
+                return true;
+
+            var changes = split.PickUp ? curPickUpCounts : curDropCounts;
+            if (split.AlreadySplitInvChanging || !changes.TryGetValue(techType, out var info)
+                || Math.Abs(info.Count) < split.Count)
+                return false;
+
+            split.AlreadySplitInvChanging = true;
+            return true;
         }
 
         private bool IsBiomeSplitTriggered()
@@ -418,11 +439,17 @@ namespace LiveSplit.BelowZero
 
         public override bool Update()
         {
+            CanSplit = false;
             if (!base.Update())
                 return false;
 
             if (!pointersInitialized || game == null)
+            {
+                // A failed Unity bootstrap must not leave a live process attached forever.
+                if (unityTask?.IsCompleted == true && !pointersInitialized)
+                    TryHookProcess();
                 return false;
+            }
 
             // Unity destroys the main-menu objects just before the process
             // exits. Do not treat that teardown as leaving the main menu or
@@ -431,10 +458,46 @@ namespace LiveSplit.BelowZero
                 return true;
 
             UpdateMainMenuState();
-            if (gameVersion == GameVersion.Feb2019 && isInMainMenu)
+            if (isInMainMenu)
                 return true;
 
+            IntPtr player = PlayerMain.New;
+            if (trackedPlayer != IntPtr.Zero && trackedPlayer != player)
+                ResetRunState();
+
+            // Story goals also arm the intro start while the world is loading.
+            UpdateStoryGoals();
+            if (!IsLiveManagedUnityObject(player) || IsLoadingScreenShowing.New)
+            {
+                trackedInventory = IntPtr.Zero;
+                trackedEncyclopedia = IntPtr.Zero;
+                blueprintsInitialized = false;
+                currentInventoryChanges.Clear();
+                return true;
+            }
+
+            // QuitGameAsync sets this before it starts destroying gameplay objects.
+            // Latch it until the menu or a different player, even if the UI disappears first.
+            if (saveIsQuitting == null && TryResolveGameplayClass(ref ingameMenuClass, "IngameMenu"))
+            {
+                var unity = (UnityHelperTask.UnityHelperBase)mono;
+                int offset = unity.ResolveFieldOffsetByNameOrPredicate(ingameMenuClass.Base,
+                    new[] { "<isQuitting>k__BackingField" }, null);
+                if (offset != 0 && unity.TryGetStaticFieldOffset(ingameMenuClass.Base, "main", out int main))
+                    saveIsQuitting = new NestedPointerFactory(game).Make<bool>(ingameMenuClass, main, offset);
+            }
+
+            if (IsLeavingSave || (saveIsQuitting?.New ?? false))
+            {
+                IsLeavingSave = true;
+                return true;
+            }
+
+            // Always sample gameplay during cinematics, even with input disabled.
+            bool firstSample = trackedPlayer != player;
+            trackedPlayer = player;
             UpdateMemoryWatchers();
+            CanSplit = !firstSample;
             return true;
         }
 
@@ -459,6 +522,8 @@ namespace LiveSplit.BelowZero
 
             if (settings.StartEnabled || Needs(usedSplitNames, SplitName.Inventory, SplitName.FullInventorySplit, SplitName.ThrowFlareSplit, SplitName.ThrowSnowballSplit))
                 UpdateInventory();
+            else
+                trackedInventory = IntPtr.Zero;
 
             if (Needs(usedSplitNames,
                 SplitName.Blueprint,
@@ -468,6 +533,8 @@ namespace LiveSplit.BelowZero
                 SplitName.DeepLilypadsCacheScanSplit,
                 SplitName.CrystalCavesCacheScanSplit))
                 UpdateBlueprints();
+            else
+                blueprintsInitialized = false;
 
             if (Needs(usedSplitNames,
                 SplitName.DeathSplit,
@@ -485,6 +552,8 @@ namespace LiveSplit.BelowZero
 
             if (Needs(usedSplitNames, SplitName.Encyclopedia, SplitName.Artifact))
                 UpdateEncyclopedia();
+            else
+                trackedEncyclopedia = IntPtr.Zero;
 
             if (Needs(usedSplitNames, SplitName.EnterBaseSplit, SplitName.ExitBaseSplit))
             {
@@ -492,17 +561,21 @@ namespace LiveSplit.BelowZero
                 CurrentSubIsBase.ForceUpdate();
             }
 
-            UpdateStoryGoals();
+            if (Needs(usedSplitNames, SplitName.AcquireAlAnSplit, SplitName.BraceSplit))
+                AnimationPlaying.ForceUpdate();
 
             if (Needs(usedSplitNames, SplitName.Craft))
             {
                 TryInitializeCraftedNode();
-                TryInitializeHoverpadOffsets();
-                CaptureHoverpadConstructor();
+                if (settings.Splits.OfType<CraftSplit>().Any(s => s.Craftable == Craftable.Hoverbike))
+                {
+                    TryInitializeHoverpadOffsets();
+                    CaptureHoverpadConstructor();
+                }
             }
 
             if (Needs(usedSplitNames, SplitName.Craft, SplitName.Build))
-                UpdateCraftAndBuildState();
+                UpdateCraftAndBuildState(usedSplitNames.Contains(SplitName.Build));
 
             if (gameVersion == GameVersion.Feb2019
                 && Needs(usedSplitNames, SplitName.SendSampleSplit))
@@ -567,7 +640,7 @@ namespace LiveSplit.BelowZero
         private void InitModernPointers(IMonoHelper mono)
         {
             this.mono = mono;
-            logger.Log("Initializing unchanged 2021/2025 Below Zero pointers.");
+            logger.Log("Initializing 2021/2025 Below Zero pointers.");
             var ptrFactory = new MonoNestedPointerFactory(game, mono);
             var unity = (UnityHelperTask.UnityHelperBase)mono;
 
@@ -607,32 +680,11 @@ namespace LiveSplit.BelowZero
             off_equippedCount = unity.ResolveFieldOffsetByNameOrPredicate(equipmentKlass, new[] { "equippedCount" }, name => UnityHelperTask.UnityNameUtil.NameHas(name, "equippedCount"));
             off_itemsDict = unity.ResolveFieldOffsetByNameOrPredicate(icKlass, new[] { "_items" }, name => UnityHelperTask.UnityNameUtil.NameHas(name, "items"));
 
-            IntPtr itemGroupKlass = mono.FindClass("ItemGroup", mono.MainImage);
-
+            // Mono can expose ItemGroup before its fields exist. Retry against
+            // the actual group instance when the first item enters the bag.
             waitingForItemGroupItemsField = true;
-            try
-            {
-                off_itemGroup_items =
-                    unity.ResolveFieldOffsetByNameOrPredicate(
-                        itemGroupKlass,
-                        new[] { "items" },
-                        name =>
-                            UnityHelperTask.UnityNameUtil.NameHas(
-                                name,
-                                "items"));
-            }
-            finally
-            {
-                waitingForItemGroupItemsField = false;
-            }
-
-            off_itemGroup_id = unity.ResolveFieldOffsetByNameOrPredicate(itemGroupKlass, new[] { "id", "techType" }, name =>
-            {
-                string fieldName = name.ToLowerInvariant();
-                return fieldName == "id" || fieldName.Contains("techtype");
-            });
-            off_itemGroup_width = unity.ResolveFieldOffsetByNameOrPredicate(itemGroupKlass, new[] { "width" }, name => string.Equals(name, "width", StringComparison.OrdinalIgnoreCase));
-            off_itemGroup_height = unity.ResolveFieldOffsetByNameOrPredicate(itemGroupKlass, new[] { "height" }, name => string.Equals(name, "height", StringComparison.OrdinalIgnoreCase));
+            ResolveItemGroupOffsets(unity, unity.TryFindClassOnce("ItemGroup", mono.MainImage));
+            waitingForItemGroupItemsField = false;
 
             IntPtr core = unity.TryFindImageOnce(
                 "mscorlib",
@@ -657,7 +709,7 @@ namespace LiveSplit.BelowZero
             }
 
             dict_off_entries = 0x18;
-            dict_off_version = 0x10;
+            dict_off_version = 0;
             arr_off_len = 0x18;
             arr_data_base = 0x20;
 
@@ -693,7 +745,6 @@ namespace LiveSplit.BelowZero
             }
 
             knownTechPtr = ptrFactory.Make<IntPtr>("KnownTech", "knownTech");
-            encyclopediaPtr = ptrFactory.Make<IntPtr>("Player", "main", "encyclopedia");
 
             completedStoryGoalsPtr = ptrFactory.Make<IntPtr>(
                 "Story.StoryGoalManager",
@@ -772,20 +823,9 @@ namespace LiveSplit.BelowZero
             int off_builderMenuState = mono.GetFieldOffset(builderMenuKlass, "<state>k__BackingField");
             Pointer<IntPtr> builderMenuSingletonPtr = ptrFactory.Make<IntPtr>("uGUI_BuilderMenu", "singleton");
             BuilderMenuState = ptrFactory.Make<bool>(builderMenuSingletonPtr, off_builderMenuState);
-            BuilderLastTechType = ptrFactory.Make<int>("Builder", "<lastTechType>k__BackingField");
-            BuilderPrefab = ptrFactory.Make<IntPtr>("Builder", "prefab");
 
-            IntPtr hoverpadKlass = mono.FindClass("Hoverpad", mono.MainImage);
-            off_hoverpadConstructorField = mono.GetFieldOffset(hoverpadKlass, "constructor");
-
-            IntPtr hoverpadTerminalKlass = mono.FindClass("GUI_HoverpadTerminal", mono.MainImage);
-            off_hoverpadTerminalHoverpad = mono.GetFieldOffset(hoverpadTerminalKlass, "hoverpad");
-
-            IntPtr hoverpadConstructorKlass = mono.FindClass("HoverpadConstructor", mono.MainImage);
-            off_hoverpadConstructorConstructing = mono.GetFieldOffset(hoverpadConstructorKlass, "_constructing");
-
-            pointersInitialized = true;
-            logger.Log("2021/2025 pointers initialized using the pre-February-2019 path.");
+            TryInitializeHoverpadOffsets();
+            logger.Log("2021/2025 pointers initialized.");
         }
 
         private void InitFebruary2019Pointers(IMonoHelper mono)
@@ -831,46 +871,11 @@ namespace LiveSplit.BelowZero
             off_equippedCount = unity.ResolveFieldOffsetByNameOrPredicate(equipmentKlass, new[] { "equippedCount" }, name => UnityHelperTask.UnityNameUtil.NameHas(name, "equippedCount"));
             off_itemsDict = unity.ResolveFieldOffsetByNameOrPredicate(icKlass, new[] { "_items" }, name => UnityHelperTask.UnityNameUtil.NameHas(name, "items"));
 
-            if (gameVersion == GameVersion.Feb2019)
-            {
-                // Feb2019's ItemGroup is a private nested Mono v1 class.
-                // The Mono metadata lookup can hang on it, so use the stable
-                // x64 object layout from this build instead.
-                off_itemGroup_id = 0x10;
-                off_itemGroup_width = 0x14;
-                off_itemGroup_height = 0x18;
-                off_itemGroup_items = 0x20;
-                logger.Log("Using February 2019 ItemsContainer.ItemGroup layout.");
-            }
-            else
-            {
-                IntPtr itemGroupKlass = mono.FindClass("ItemGroup", mono.MainImage);
-
-                waitingForItemGroupItemsField = true;
-                try
-                {
-                    off_itemGroup_items =
-                        unity.ResolveFieldOffsetByNameOrPredicate(
-                            itemGroupKlass,
-                            new[] { "items" },
-                            name =>
-                                UnityHelperTask.UnityNameUtil.NameHas(
-                                    name,
-                                    "items"));
-                }
-                finally
-                {
-                    waitingForItemGroupItemsField = false;
-                }
-
-                off_itemGroup_id = unity.ResolveFieldOffsetByNameOrPredicate(itemGroupKlass, new[] { "id", "techType" }, name =>
-                {
-                    string fieldName = name.ToLowerInvariant();
-                    return fieldName == "id" || fieldName.Contains("techtype");
-                });
-                off_itemGroup_width = unity.ResolveFieldOffsetByNameOrPredicate(itemGroupKlass, new[] { "width" }, name => string.Equals(name, "width", StringComparison.OrdinalIgnoreCase));
-                off_itemGroup_height = unity.ResolveFieldOffsetByNameOrPredicate(itemGroupKlass, new[] { "height" }, name => string.Equals(name, "height", StringComparison.OrdinalIgnoreCase));
-            }
+            // February 2019 uses a different Mono v1 layout.
+            off_itemGroup_id = 0x10;
+            off_itemGroup_width = 0x14;
+            off_itemGroup_height = 0x18;
+            off_itemGroup_items = 0x20;
 
             off_list_size = 0x18;
             off_list_items = 0x10;
@@ -941,7 +946,6 @@ namespace LiveSplit.BelowZero
             }
 
             knownTechPtr = ptrFactory.Make<IntPtr>("KnownTech", "knownTech");
-            encyclopediaPtr = ptrFactory.Make<IntPtr>("Player", "main", "encyclopedia");
 
             completedStoryGoalsPtr = ptrFactory.Make<IntPtr>(
                 "Story.StoryGoalManager",
@@ -1108,8 +1112,18 @@ namespace LiveSplit.BelowZero
                 logger.Log("February 2019 hoverpad crafting metadata will be resolved lazily when available.");
             }
 
-            pointersInitialized = true;
             logger.Log("Pointers initialized");
+        }
+
+        private bool ItemGroupOffsetsReady => off_itemGroup_items != 0 && off_itemGroup_id != 0
+            && off_itemGroup_width != 0 && off_itemGroup_height != 0;
+
+        private void ResolveItemGroupOffsets(UnityHelperTask.UnityHelperBase unity, IntPtr klass)
+        {
+            off_itemGroup_items = unity.ResolveFieldOffsetByNameOrPredicate(klass, new[] { "items" }, null);
+            off_itemGroup_id = unity.ResolveFieldOffsetByNameOrPredicate(klass, new[] { "id", "techType" }, null);
+            off_itemGroup_width = unity.ResolveFieldOffsetByNameOrPredicate(klass, new[] { "width" }, null);
+            off_itemGroup_height = unity.ResolveFieldOffsetByNameOrPredicate(klass, new[] { "height" }, null);
         }
 
         private void InitializeApplicationQuitPointer(MonoNestedPointerFactory ptrFactory)
@@ -1154,6 +1168,7 @@ namespace LiveSplit.BelowZero
 
         private void UpdateBlueprints()
         {
+            KnownTechOld = KnownTech;
             if (!TryReadKnownTech(out List<TechType> currentKnownTech))
                 return;
 
@@ -1166,7 +1181,6 @@ namespace LiveSplit.BelowZero
                 return;
             }
 
-            KnownTechOld = KnownTech;
             KnownTech = currentKnownTech;
         }
 
@@ -1244,28 +1258,35 @@ namespace LiveSplit.BelowZero
 
         private void UpdateInventory()
         {
-            InventorySnapshot inventorySnapshot = ReadInventorySnapshot();
+            currentInventoryChanges.Clear();
+            playerInventorySlotsUsedOld = playerInventorySlotsUsed;
+            IntPtr invMain = game.Read<IntPtr>(mono.GetStaticAddress(invStaticKlass) + invStaticOffset);
+            if (!IsLiveManagedUnityObject(invMain))
+            {
+                trackedInventory = IntPtr.Zero;
+                return;
+            }
+
+            InventorySnapshot inventorySnapshot = ReadInventorySnapshot(invMain);
             if (!inventorySnapshot.IsValid)
                 return;
 
-            List<TechType> equipmentTypes = ReadEquipmentTypes();
+            List<TechType> equipmentTypes = ReadEquipmentTypes(invMain);
+            if (equipmentTypes == null || game.Read<IntPtr>(mono.GetStaticAddress(invStaticKlass) + invStaticOffset) != invMain)
+                return;
 
-            if (!inventoryInitialized)
+            if (trackedInventory != invMain)
             {
-                PlayerInventory = new Dictionary<TechType, int>(inventorySnapshot.Counts);
-                PlayerInventoryOld = new Dictionary<TechType, int>(inventorySnapshot.Counts);
-                playerInventorySlotsUsed = inventorySnapshot.SlotsUsed;
-                playerInventorySlotsUsedOld = inventorySnapshot.SlotsUsed;
-                PlayerEquipment = new List<TechType>(equipmentTypes);
-                PlayerEquipmentOld = new List<TechType>(equipmentTypes);
-                currentInventoryChanges = new Dictionary<TechType, int>();
-                inventoryInitialized = true;
+                PlayerInventory = PlayerInventoryOld = inventorySnapshot.Counts;
+                playerInventorySlotsUsed = playerInventorySlotsUsedOld = inventorySnapshot.SlotsUsed;
+                PlayerEquipment = PlayerEquipmentOld = equipmentTypes;
+                ResetInventoryChanges();
+                trackedInventory = invMain;
                 logger.Log($"Inventory reader initialized ({PlayerInventory.Values.Sum()} items, {playerInventorySlotsUsed} occupied slots, {PlayerEquipment.Count} equipped items).");
                 return;
             }
 
             PlayerInventoryOld = PlayerInventory;
-            playerInventorySlotsUsedOld = playerInventorySlotsUsed;
             PlayerInventory = inventorySnapshot.Counts;
             playerInventorySlotsUsed = inventorySnapshot.SlotsUsed;
             PlayerEquipmentOld = PlayerEquipment;
@@ -1285,28 +1306,21 @@ namespace LiveSplit.BelowZero
 
             currentInventoryChanges = changedItems;
 
-            foreach (var key in curPickUpCounts.Keys.ToList())
+            ExpireChanges(curPickUpCounts, true);
+            ExpireChanges(curDropCounts, false);
+
+            void ExpireChanges(Dictionary<TechType, InvChangeInfo> changes, bool pickup)
             {
-                if (curPickUpCounts[key].ElapsedTime.ElapsedMilliseconds <= maxInventoryTimeWithoutChangingMs)
-                    continue;
+                foreach (var key in changes.Keys.ToList())
+                {
+                    if (changes[key].ElapsedTime.ElapsedMilliseconds <= maxInventoryTimeWithoutChangingMs)
+                        continue;
 
-                var split = settings.Splits.OfType<ItemSplit>().FirstOrDefault(s => s.Item.ConvertTo<TechType>() == key);
-                if (split != null)
-                    split.AlreadySplitInvChanging = false;
-
-                curPickUpCounts.Remove(key);
-            }
-
-            foreach (var key in curDropCounts.Keys.ToList())
-            {
-                if (curDropCounts[key].ElapsedTime.ElapsedMilliseconds <= maxInventoryTimeWithoutChangingMs)
-                    continue;
-
-                var split = settings.Splits.OfType<ItemSplit>().FirstOrDefault(s => s.Item.ConvertTo<TechType>() == key);
-                if (split != null)
-                    split.AlreadySplitInvChanging = false;
-
-                curDropCounts.Remove(key);
+                    changes.Remove(key);
+                    foreach (var split in settings.Splits.OfType<ItemSplit>())
+                        if (split.PickUp == pickup && split.Item.ConvertTo<TechType>() == key)
+                            split.AlreadySplitInvChanging = false;
+                }
             }
 
             foreach (var changedItem in changedItems)
@@ -1771,25 +1785,67 @@ namespace LiveSplit.BelowZero
             return true;
         }
 
+        private bool TryResolveGameplayClass(ref MonoBasePointer pointer, string name)
+        {
+            if (pointer != null)
+                return true;
+
+            var unity = (UnityHelperTask.UnityHelperBase)mono;
+            IntPtr klass = unity.TryFindClassOnce(name, mono.MainImage);
+            if (klass == IntPtr.Zero)
+                return false;
+
+            pointer = new MonoBasePointer(game, mono, klass);
+            return true;
+        }
+
         private void UpdateEncyclopedia()
         {
-            if (!TryReadPDAEncyclopedia(out List<EncyclopediaEntry> currentEncyclopedia))
-                return;
-
-            if (!encyclopediaInitialized)
+            EncyclopediaOld = Encyclopedia;
+            if (encyclopediaPtr == null)
             {
-                Encyclopedia = currentEncyclopedia;
-                EncyclopediaOld = new List<EncyclopediaEntry>(currentEncyclopedia);
-                encyclopediaInitialized = true;
-                logger.Log($"Encyclopedia reader initialized ({Encyclopedia.Count} entries).");
+                var unity = (UnityHelperTask.UnityHelperBase)mono;
+                if (!TryResolveGameplayClass(ref encyclopediaClass, "PDAEncyclopedia")
+                    || !unity.TryGetStaticFieldOffset(encyclopediaClass.Base, "entries", out int offset))
+                    return;
+
+                // Player.encyclopedia is only populated for serialization.
+                encyclopediaPtr = new NestedPointerFactory(game).Make<IntPtr>(encyclopediaClass, offset);
+            }
+
+            IntPtr dict = encyclopediaPtr.New;
+            if (dict == IntPtr.Zero)
+            {
+                trackedEncyclopedia = IntPtr.Zero;
+                Encyclopedia = EncyclopediaOld = new HashSet<EncyclopediaEntry>();
                 return;
             }
 
-            EncyclopediaOld = Encyclopedia;
-            Encyclopedia = currentEncyclopedia;
+            // The dictionary changes only on unlock, removal or save load.
+            int version = dict_off_version == 0 ? 0 : game.Read<int>(dict + dict_off_version);
+            if (dict == trackedEncyclopedia && dict_off_version != 0 && version == encyclopediaVersion)
+                return;
+
+            if (!TryReadPDAEncyclopedia(dict, out HashSet<EncyclopediaEntry> entries)
+                || (dict_off_version != 0 && version != game.Read<int>(dict + dict_off_version)))
+                return;
+
+            Encyclopedia = entries;
+            encyclopediaVersion = version;
+            if (trackedEncyclopedia != dict)
+            {
+                trackedEncyclopedia = dict;
+                EncyclopediaOld = entries;
+                logger.Log($"Encyclopedia reader initialized ({entries.Count} entries).");
+            }
+            else
+            {
+                foreach (var entry in entries.Except(EncyclopediaOld))
+                    logger.Log($"Databank unlocked: {entry}");
+            }
         }
 
-        private void UpdateCraftAndBuildState()
+        private void UpdateCraftAndBuildState(bool trackBuilds)
         {
             startedCraft = TechType.None;
             fallbackCompletedCraft = TechType.None;
@@ -1800,7 +1856,8 @@ namespace LiveSplit.BelowZero
 
             UpdateHoverpadCraftState();
             UpdateCraftAnalyticsState();
-            UpdatePendingBuilderCompletion();
+            if (trackBuilds)
+                UpdatePendingBuilderCompletion();
         }
 
         private void UpdateHoverpadCraftState()
@@ -1831,6 +1888,19 @@ namespace LiveSplit.BelowZero
 
         private void UpdatePendingBuilderCompletion()
         {
+            if (BuilderPrefab == null)
+            {
+                var unity = (UnityHelperTask.UnityHelperBase)mono;
+                if (!TryResolveGameplayClass(ref builderClass, "Builder")
+                    || !unity.TryGetStaticFieldOffset(builderClass.Base, "<lastTechType>k__BackingField", out int techOffset)
+                    || !unity.TryGetStaticFieldOffset(builderClass.Base, "prefab", out int prefabOffset))
+                    return;
+
+                var factory = new NestedPointerFactory(game);
+                BuilderLastTechType = factory.Make<int>(builderClass, techOffset);
+                BuilderPrefab = factory.Make<IntPtr>(builderClass, prefabOffset);
+            }
+
             if (BuilderMenuState != null && BuilderMenuState.Changed && BuilderMenuState.Old && !BuilderMenuState.New)
             {
                 builderMenuSelectionPending = true;
@@ -2166,15 +2236,25 @@ namespace LiveSplit.BelowZero
             return true;
         }
 
-        public void ResetRunState()
+        private void ResetInventoryChanges()
         {
-            startedTimerBefore = false;
-            inventoryInitialized = false;
-            blueprintsInitialized = false;
-            encyclopediaInitialized = false;
             currentInventoryChanges.Clear();
             curPickUpCounts.Clear();
             curDropCounts.Clear();
+            foreach (var split in settings.Splits.OfType<ItemSplit>())
+                split.AlreadySplitInvChanging = false;
+        }
+
+        public void ResetRunState()
+        {
+            startedTimerBefore = false;
+            CanSplit = false;
+            trackedPlayer = IntPtr.Zero;
+            IsLeavingSave = false;
+            trackedInventory = IntPtr.Zero;
+            blueprintsInitialized = false;
+            trackedEncyclopedia = IntPtr.Zero;
+            ResetInventoryChanges();
             playerInventorySlotsUsed = 0;
             playerInventorySlotsUsedOld = 0;
             PlayerInventory.Clear();
@@ -2348,21 +2428,17 @@ namespace LiveSplit.BelowZero
                 && Math.Abs(z) <= 0.01f;
         }
 
-        private List<TechType> ReadEquipmentTypes()
+        private List<TechType> ReadEquipmentTypes(IntPtr invMain)
         {
             var result = new List<TechType>();
 
-            IntPtr invMain = game.Read<IntPtr>(mono.GetStaticAddress(invStaticKlass) + invStaticOffset);
-            if (invMain == IntPtr.Zero)
-                return result;
-
             IntPtr equipment = game.Read<IntPtr>(invMain + off_equipment);
             if (equipment == IntPtr.Zero)
-                return result;
+                return null;
 
             IntPtr dict = game.Read<IntPtr>(equipment + off_equippedCount);
             if (dict == IntPtr.Zero)
-                return result;
+                return null;
 
             if (gameVersion == GameVersion.Feb2019)
                 return ReadLegacyEquipmentTypes(dict);
@@ -2373,11 +2449,11 @@ namespace LiveSplit.BelowZero
 
                 IntPtr entriesArr = game.Read<IntPtr>(dict + dict_off_entries);
                 if (entriesArr == IntPtr.Zero)
-                    break;
+                    return result;
 
                 int len = game.Read<int>(entriesArr + arr_off_len);
                 if (len <= 0 || len > 200000)
-                    break;
+                    return null;
 
                 IntPtr basePtr = entriesArr + arr_data_base;
                 const int stride = 16;
@@ -2405,7 +2481,7 @@ namespace LiveSplit.BelowZero
                 result.Clear();
             }
 
-            return result;
+            return null;
         }
 
         private void TryInitializeHoverpadOffsets()
@@ -2483,21 +2559,17 @@ namespace LiveSplit.BelowZero
             return result;
         }
 
-        private InventorySnapshot ReadInventorySnapshot()
+        private InventorySnapshot ReadInventorySnapshot(IntPtr invMain)
         {
             var empty = new Dictionary<TechType, int>();
 
-            IntPtr invMain = game.Read<IntPtr>(mono.GetStaticAddress(invStaticKlass) + invStaticOffset);
-            if (invMain == IntPtr.Zero)
-                return new InventorySnapshot(empty, 0, gameVersion != GameVersion.Feb2019);
-
             IntPtr container = game.Read<IntPtr>(invMain + off_container);
             if (container == IntPtr.Zero)
-                return new InventorySnapshot(empty, 0, gameVersion != GameVersion.Feb2019);
+                return new InventorySnapshot(empty, 0, false);
 
             IntPtr dict = game.Read<IntPtr>(container + off_itemsDict);
             if (dict == IntPtr.Zero)
-                return new InventorySnapshot(empty, 0, gameVersion != GameVersion.Feb2019);
+                return new InventorySnapshot(empty, 0, false);
 
             if (gameVersion == GameVersion.Feb2019)
                 return ReadLegacyInventorySnapshot(dict);
@@ -2546,24 +2618,32 @@ namespace LiveSplit.BelowZero
                     if (keyInt <= 0 || itemGroupPtr == IntPtr.Zero)
                         continue;
 
-                    int id = off_itemGroup_id != 0 ? game.Read<int>(itemGroupPtr + off_itemGroup_id) : keyInt;
+                    if (!ItemGroupOffsetsReady)
+                    {
+                        IntPtr vtable = game.Read<IntPtr>(itemGroupPtr);
+                        IntPtr klass = game.Read<IntPtr>(vtable);
+                        if (klass == IntPtr.Zero)
+                            return new InventorySnapshot(empty, 0, false);
+
+                        ResolveItemGroupOffsets((UnityHelperTask.UnityHelperBase)mono, klass);
+                        if (!ItemGroupOffsetsReady)
+                            return new InventorySnapshot(empty, 0, false);
+                    }
+
+                    int id = game.Read<int>(itemGroupPtr + off_itemGroup_id);
                     if (id != keyInt)
-                        continue;
+                        return new InventorySnapshot(empty, 0, false);
 
                     IntPtr listPtr = game.Read<IntPtr>(itemGroupPtr + off_itemGroup_items);
                     if (listPtr == IntPtr.Zero)
-                        continue;
+                        return new InventorySnapshot(empty, 0, false);
 
                     int count = game.Read<int>(listPtr + off_list_size);
                     if ((uint)count > 100000)
-                        continue;
+                        return new InventorySnapshot(empty, 0, false);
 
-                    int width = off_itemGroup_width != 0 ? game.Read<int>(itemGroupPtr + off_itemGroup_width) : 1;
-                    int height = off_itemGroup_height != 0 ? game.Read<int>(itemGroupPtr + off_itemGroup_height) : 1;
-                    if (width <= 0)
-                        width = 1;
-                    if (height <= 0)
-                        height = 1;
+                    int width = Math.Max(1, game.Read<int>(itemGroupPtr + off_itemGroup_width));
+                    int height = Math.Max(1, game.Read<int>(itemGroupPtr + off_itemGroup_height));
 
                     result[(TechType)keyInt] = count;
                     slotsUsed += width * height * count;
@@ -2574,7 +2654,7 @@ namespace LiveSplit.BelowZero
                     return new InventorySnapshot(result, slotsUsed, true);
             }
 
-            return new InventorySnapshot(empty, 0, true);
+            return new InventorySnapshot(empty, 0, false);
         }
 
         private InventorySnapshot ReadLegacyInventorySnapshot(IntPtr dict)
@@ -2677,12 +2757,9 @@ namespace LiveSplit.BelowZero
             return result;
         }
 
-        private bool TryReadPDAEncyclopedia(out List<EncyclopediaEntry> result)
+        private bool TryReadPDAEncyclopedia(IntPtr dict, out HashSet<EncyclopediaEntry> result)
         {
-            result = new List<EncyclopediaEntry>();
-            IntPtr dict = encyclopediaPtr.New;
-            if (dict == IntPtr.Zero)
-                return false;
+            result = new HashSet<EncyclopediaEntry>();
 
             int stringHeader = game.PointerSize * 2 + 0x4;
 
@@ -2717,7 +2794,7 @@ namespace LiveSplit.BelowZero
                         continue;
 
                     string key = game.ReadString(keyPtr + stringHeader, EStringType.UTF16Sized);
-                    if (!string.IsNullOrEmpty(key) && Enum.TryParse(key, out EncyclopediaEntry encyEntry))
+                    if (Enum.TryParse(key, true, out EncyclopediaEntry encyEntry))
                         result.Add(encyEntry);
                 }
 
@@ -2731,9 +2808,9 @@ namespace LiveSplit.BelowZero
             return false;
         }
 
-        private bool TryReadLegacyPDAEncyclopedia(IntPtr dict, int stringHeader, out List<EncyclopediaEntry> result)
+        private bool TryReadLegacyPDAEncyclopedia(IntPtr dict, int stringHeader, out HashSet<EncyclopediaEntry> result)
         {
-            result = new List<EncyclopediaEntry>();
+            result = new HashSet<EncyclopediaEntry>();
 
             for (int attempt = 0; attempt < 3; attempt++)
             {
@@ -2755,7 +2832,7 @@ namespace LiveSplit.BelowZero
                         continue;
 
                     string key = game.ReadString(keyPtr + stringHeader, EStringType.UTF16Sized);
-                    if (!string.IsNullOrEmpty(key) && Enum.TryParse(key, out EncyclopediaEntry entry))
+                    if (Enum.TryParse(key, true, out EncyclopediaEntry entry))
                         result.Add(entry);
                 }
 

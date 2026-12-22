@@ -21,6 +21,10 @@ namespace LiveSplit.BelowZero
 
         public static SplitName GetSplitName(string text)
         {
+            if (string.Equals(text, "Databanks", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "Databank", StringComparison.OrdinalIgnoreCase))
+                return SplitName.Encyclopedia;
+
             foreach (SplitName split in Enum.GetValues(typeof(SplitName)))
             {
                 string name = split.ToString();
@@ -37,6 +41,10 @@ namespace LiveSplit.BelowZero
 
         public static TechType GetTechType(string text)
         {
+            // Saved keys take priority over localized names shared by other items.
+            if (Enum.TryParse(text, true, out TechType key) && Enum.IsDefined(typeof(TechType), key))
+                return key;
+
             foreach (TechType techType in Enum.GetValues(typeof(TechType)))
             {
                 string name = techType.ToString();
@@ -52,6 +60,9 @@ namespace LiveSplit.BelowZero
 
         public static EncyclopediaEntry GetEncyclopediaEntry(string text)
         {
+            if (Enum.TryParse(text, true, out EncyclopediaEntry key) && Enum.IsDefined(typeof(EncyclopediaEntry), key))
+                return key;
+
             foreach (EncyclopediaEntry encyEntry in Enum.GetValues(typeof(EncyclopediaEntry)))
             {
                 string name = encyEntry.ToString();

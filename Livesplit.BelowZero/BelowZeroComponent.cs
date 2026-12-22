@@ -43,6 +43,7 @@ namespace LiveSplit.BelowZero
             _state = state;
             settings = new BelowZeroSettings(state);
             memory = new BelowZeroMemory(logger, settings);
+            memory.OnExit += ResetSurvivalStartState;
             timerModel = new TimerModel { CurrentState = state };
             richPresence = new BelowZeroRichPresence(
                 _state,
@@ -242,6 +243,7 @@ namespace LiveSplit.BelowZero
             if (memory.startedTimerBefore
                 || !memory.pointersInitialized
                 || !settings.StartEnabled
+                || memory.IsLeavingSave
                 || memory.IsApplicationQuitting)
                 return false;
 
@@ -279,7 +281,7 @@ namespace LiveSplit.BelowZero
 
         public override bool Split()
         {
-            if (!memory.pointersInitialized)
+            if (!memory.pointersInitialized || !memory.CanSplit || _state.CurrentPhase != TimerPhase.Running)
                 return false;
 
             IReadOnlyList<BelowZeroSplit> splits = settings.Splits;
@@ -394,6 +396,7 @@ namespace LiveSplit.BelowZero
         public override void Dispose()
         {
             richPresence?.Dispose();
+            memory.Dispose();
             base.Dispose();
         }
     }

@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <updates>
+    <update version="1.7.0.0">
+        <files>
+            <file path="Components/LiveSplit.BelowZero.dll" status="changed"/>
+        </files>
+        <changelog>
+            <change>Fix Databank/Encyclopedia Tracking</change>
+            <change>Fix inventory tracking after early attachment and during cinematics.</change>
+            <change>Improve initialization, save changes, resets and game restarts.</change>
+        </changelog>
+    </update>
     <update version="1.6.1.2">
         <files>
             <file path="Components/LiveSplit.BelowZero.dll" status="changed"/>

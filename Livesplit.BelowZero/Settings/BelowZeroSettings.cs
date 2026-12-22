@@ -223,7 +223,6 @@ namespace LiveSplit.BelowZero
         {
             var name = splitNode.SelectSingleNode("Name")?.InnerText;
             var value = splitNode.SelectSingleNode("Value")?.InnerText;
-            var values = value.Split(':');
 
             if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(value))
                 return null;
@@ -233,6 +232,7 @@ namespace LiveSplit.BelowZero
             bool.TryParse(splitNode.SelectSingleNode("IsSubCondition")?.InnerText, out bool isSubCondition);
 
 
+            var values = value.Split(':');
             var splitName = BelowZeroSplitSetting.GetSplitName(name);
 
             BelowZeroSplit split;
@@ -249,7 +249,7 @@ namespace LiveSplit.BelowZero
                         if (bool.TryParse(values[2], out var isCount))
                             ((ItemSplit)split).IsCount = isCount;
 
-                        if (int.TryParse(values[3], out var count))
+                        if (values.Length >= 4 && int.TryParse(values[3], out var count))
                             ((ItemSplit)split).Count = count;
                     }
                     break;
